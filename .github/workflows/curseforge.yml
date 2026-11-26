@@ -1,0 +1,103 @@
+# Uploads a GitHub release's zip to CurseForge (project 1833359) as a full release.
+#
+# Runs when build-release.ps1 -Publish creates a GitHub release. The API key is the
+# repository secret CURSEFORGE_APIKEY; secrets are only readable inside Actions, which is
+# why this runs here and not in the release script.
+#
+# Game version: WoW 1.60.1 (WoW Forever, ## Interface: 16001), looked up by name in
+# CurseForge's list of game versions. The repository variable CURSEFORGE_GAME_VERSIONS
+# overrides it (comma separated names or IDs). When a name isn't found, the run prints
+# every WoW game version CurseForge knows and fails. Running the workflow by hand with no
+# tag only prints that list.
+#
+# Release type is always "release" (ludvigaf, 2026-11-20).
+
+name: Upload to CurseForge
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload, such as v0.1.0. Empty only lists CurseForge's game versions."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  curseforge:
+    runs-on: ubuntu-latest
+    env:
+      CF_PROJECT_ID: "1833359"
+      CF_API: https://wow.curseforge.com/api
+      CF_TOKEN: ${{ secrets.CURSEFORGE_APIKEY }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GAME_VERSIONS: ${{ vars.CURSEFORGE_GAME_VERSIONS || '1.60.1' }}
+    steps:
+      - name: Check the API key
+        run: |
+          if [ -z "$CF_TOKEN" ]; then
+            echo "::error::The CURSEFORGE_APIKEY repository secret is missing or empty."
+            exit 1
+          fi
+
+      - name: Find the game version IDs
+        run: |
+          curl -sS --fail-with-body -H "X-Api-Token: $CF_TOKEN" "$CF_API/game/versions" > versions.json
+          curl -sS -H "X-Api-Token: $CF_TOKEN" "$CF_API/game/version-types" > types.json || echo "[]" > types.json
+          python3 - <<'EOF'
+          import json, os, sys
+          try:
+              types = {t["id"]: t.get("name", t.get("slug")) for t in json.load(open("types.json"))}
+          except Exception:
+              types = {}
+          versions = json.load(open("versions.json"))
+          wanted = [w.strip() for w in os.environ["GAME_VERSIONS"].split(",") if w.strip()]
+          ids, missing = [], []
+          for w in wanted:
+              found = [v["id"] for v in versions if str(v["id"]) == w or v["name"] == w]
+              if found:
+                  ids.append(found[0])
+              else:
+                  missing.append(w)
+          if missing or not os.environ.get("TAG"):
+              print("   ID  type: version")
+              for v in sorted(versions, key=lambda v: (v["gameVersionTypeID"], v["id"])):
+                  print(f'{v["id"]:>5}  {types.get(v["gameVersionTypeID"], v["gameVersionTypeID"])}: {v["name"]}')
+          if missing:
+              print(f"::error::CurseForge has no game version named {', '.join(missing)}. Set the repository variable CURSEFORGE_GAME_VERSIONS to a name or ID from the list above, then re-run.")
+              sys.exit(1)
+          print(f"Game versions {', '.join(wanted)} are IDs {ids}")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              env.write("GAME_VERSION_IDS=" + json.dumps(ids) + "\n")
+          EOF
+
+      - name: Download the release zip and changelog
+        if: env.TAG != ''
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "BilgewaterTradeCo_OneForAllExtension_${TAG}.zip"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > changelog.md
+          ls -l "BilgewaterTradeCo_OneForAllExtension_${TAG}.zip" changelog.md
+
+      - name: Upload to CurseForge
+        if: env.TAG != ''
+        run: |
+          zip="BilgewaterTradeCo_OneForAllExtension_${TAG}.zip"
+          metadata=$(jq -n \
+            --rawfile changelog changelog.md \
+            --arg name "$zip" \
+            --argjson versions "$GAME_VERSION_IDS" \
+            '{changelog: $changelog, changelogType: "markdown", displayName: $name,
+              releaseType: "release", gameVersions: $versions}')
+          echo "Uploading $zip as a release for game versions $GAME_VERSIONS ($GAME_VERSION_IDS)"
+          curl -sS --fail-with-body \
+            -H "X-Api-Token: $CF_TOKEN" \
+            --form-string "metadata=$metadata" \
+            -F "file=@$zip" \
+            "$CF_API/projects/$CF_PROJECT_ID/upload-file"
+          echo
+          echo "Uploaded $zip to https://www.curseforge.com/projects/$CF_PROJECT_ID"

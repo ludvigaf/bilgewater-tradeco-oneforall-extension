@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Bilgewater Trade Co. - OneForAll Extension
+## Notes: Lets OneForAll's Skill-Up Helper price materials and patterns with Bilgewater Trade Co. price sources instead of Auctionator.
+## Version: 0.1.0
+## Dependencies: OneForAll, BilgewaterTradeCo
+## SavedVariables: BilgewaterTradeCo_OneForAllExtensionDB
+## IconTexture: Interface\AddOns\BilgewaterTradeCo\images\icon128
+
+SkillUpPrices.lua
